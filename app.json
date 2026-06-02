@@ -1,0 +1,32 @@
+{
+  "expo": {
+    "name": "FaceAuth",
+    "slug": "faceauth",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow FaceAuth to access your camera for face recognition."
+        }
+      ]
+    ],
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#ffffff"
+      },
+      "package": "com.faceauth",
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "extra": {
+      "eas": {
+        "projectId": "fbb0ab9a-ff9b-4f33-8f72-29b16074afe3"
+      }
+    }
+  }
+}
