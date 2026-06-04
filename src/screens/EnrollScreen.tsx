@@ -4,7 +4,7 @@ import {
   StyleSheet, Alert, ActivityIndicator
 } from 'react-native';
 import { CameraView } from 'expo-camera';
-import { detectFace, cosineSimilarity ,extractEmbedding} from '../ml/FaceDetector';
+import { detectFace, getEmbeddingFromPath, cosineSimilarity } from '../ml/FaceDetector';
 import { enrollFace } from '../database/Database';
 import * as tf from '@tensorflow/tfjs';
 import { decodeJpeg } from '@tensorflow/tfjs-react-native';
@@ -16,24 +16,33 @@ export default function EnrollScreen({ onDone }: { onDone: () => void }) {
   const [loading, setLoading] = useState(false);
   const cameraRef = useRef<CameraView>(null);
 
-  function getFaceEmbedding(face: any): number[] {
-   return extractEmbedding(face) ;
-  }
-
-  async function captureAndDetect() {
+  async function captureAndGetEmbedding(): Promise<number[]> {
     const photo = await cameraRef.current!.takePictureAsync({
-      quality: 0.1,
-      base64: true,
+      quality: 0.8,
       skipProcessing: true,
+      base64: true,
     });
-    if (!photo?.base64) throw new Error('Failed to capture');
+    if (!photo?.uri) throw new Error('Failed to capture');
+
+    // Try MobileFaceNet first
+    const mobileEmbedding = await getEmbeddingFromPath(photo.uri);
+    if (mobileEmbedding.length > 0) {
+      console.log('Using MobileFaceNet embedding');
+      return mobileEmbedding;
+    }
+
+    // Fallback to BlazeFace
+    console.log('Falling back to BlazeFace');
+    if (!photo.base64) throw new Error('No image data');
     const imageBuffer = tf.util.encodeString(photo.base64, 'base64');
     const imageTensor = decodeJpeg(imageBuffer, 3) as tf.Tensor3D;
     const resized = tf.image.resizeBilinear(imageTensor, [128, 128]) as tf.Tensor3D;
     imageTensor.dispose();
     const faces = await detectFace(resized);
     resized.dispose();
-    return faces;
+    if (faces.length === 0) throw new Error('No face detected');
+    const landmarks = faces[0].landmarks as number[][];
+    return landmarks.flat();
   }
 
   async function handleEnroll() {
@@ -43,25 +52,16 @@ export default function EnrollScreen({ onDone }: { onDone: () => void }) {
     }
 
     setLoading(true);
-    setStatus('Capturing face...');
+    setStatus('Preparing...');
 
     try {
       const embeddings: number[][] = [];
 
-      for (let i = 0; i < 7; i++) {
-        setStatus(`Capturing photo ${i + 1} of 7...`);
-        const faces = await captureAndDetect();
-
-        if (faces.length === 0) {
-          Alert.alert('No face detected', 'Make sure your face is clearly visible');
-          setLoading(false);
-          setStatus('');
-          return;
-        }
-
-        const embedding = getFaceEmbedding(faces[0]);
+      for (let i = 0; i < 5; i++) {
+        setStatus(`Capturing photo ${i + 1} of 5...`);
+        const embedding = await captureAndGetEmbedding();
         embeddings.push(embedding);
-        await new Promise(r => setTimeout(r, 500));
+        await new Promise(r => setTimeout(r, 400));
       }
 
       const avgEmbedding = embeddings[0].map((_, i) =>
@@ -87,10 +87,8 @@ export default function EnrollScreen({ onDone }: { onDone: () => void }) {
   return (
     <View style={styles.container}>
       <CameraView ref={cameraRef} style={styles.camera} facing="front" />
-
       <View style={styles.form}>
         <Text style={styles.title}>Enroll New Employee</Text>
-
         <TextInput
           style={styles.input}
           placeholder="Full Name"
@@ -99,7 +97,6 @@ export default function EnrollScreen({ onDone }: { onDone: () => void }) {
           onChangeText={setName}
           editable={!loading}
         />
-
         <TextInput
           style={styles.input}
           placeholder="Employee ID"
@@ -109,14 +106,12 @@ export default function EnrollScreen({ onDone }: { onDone: () => void }) {
           editable={!loading}
           autoCapitalize="none"
         />
-
         {status ? (
           <View style={styles.statusRow}>
             <ActivityIndicator size="small" color="#4F46E5" />
             <Text style={styles.statusText}>{status}</Text>
           </View>
         ) : null}
-
         <TouchableOpacity
           style={[styles.button, loading && styles.buttonDisabled]}
           onPress={handleEnroll}
@@ -126,7 +121,6 @@ export default function EnrollScreen({ onDone }: { onDone: () => void }) {
             {loading ? 'Enrolling...' : 'Enroll Face'}
           </Text>
         </TouchableOpacity>
-
         <TouchableOpacity
           style={styles.cancelButton}
           onPress={onDone}
@@ -167,10 +161,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  statusText: {
-    fontSize: 14,
-    color: '#4F46E5',
-  },
+  statusText: { fontSize: 14, color: '#4F46E5' },
   button: {
     backgroundColor: '#4F46E5',
     padding: 14,
@@ -178,17 +169,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   buttonDisabled: { opacity: 0.5 },
-  buttonText: {
-    color: 'white',
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  cancelButton: {
-    padding: 14,
-    alignItems: 'center',
-  },
-  cancelText: {
-    color: '#666',
-    fontSize: 15,
-  },
+  buttonText: { color: 'white', fontSize: 16, fontWeight: '600' },
+  cancelButton: { padding: 14, alignItems: 'center' },
+  cancelText: { color: '#666', fontSize: 15 },
 });

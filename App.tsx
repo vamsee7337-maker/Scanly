@@ -5,7 +5,7 @@ import {
   StatusBar,Alert
 } from 'react-native';
 import { Camera } from 'expo-camera';
-import { initTF } from './src/ml/FaceDetector';
+import { initTF, isModelLoaded } from './src/ml/FaceDetector';
 import { initDatabase, getAttendanceStats } from './src/database/Database';
 import EnrollScreen from './src/screens/EnrollScreen';
 import AuthScreen from './src/screens/AuthScreen';
@@ -27,6 +27,9 @@ export default function App() {
       try {
         setLoadingText('Loading AI models...');
         await initTF();
+        const modelActive = isModelLoaded();
+console.log('MobileFaceNet active:', modelActive);
+Alert.alert('Model Status', modelActive ? 'MobileFaceNet loaded!' : 'Using BlazeFace fallback');
         setLoadingText('Setting up database...');
         await initDatabase();
         const s = await getAttendanceStats();
@@ -80,7 +83,7 @@ export default function App() {
       <StatusBar barStyle="dark-content" />
 
       <View style={styles.header}>
-        <Text style={styles.title}>FaceAuth</Text>
+        <Text style={styles.title}>Scanly</Text>
         <Text style={styles.subtitle}>Offline Face Recognition System</Text>
 
         <View style={styles.statsRow}>
@@ -139,7 +142,7 @@ export default function App() {
       </View>
 
       <Text style={styles.footer}>
-        Powered by TensorFlow.js · Fully Offline
+        Powered by MoblieFaceNet · Fully Offline
       </Text>
     </View>
   );

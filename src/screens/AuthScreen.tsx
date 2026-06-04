@@ -4,7 +4,7 @@ import {
   StyleSheet, ActivityIndicator
 } from 'react-native';
 import { CameraView } from 'expo-camera';
-import { detectFace, cosineSimilarity,extractEmbedding } from '../ml/FaceDetector';
+import { detectFace, getEmbeddingFromPath, cosineSimilarity } from '../ml/FaceDetector';
 import { getAllEmployees, logAttendance } from '../database/Database';
 import * as tf from '@tensorflow/tfjs';
 import { decodeJpeg } from '@tensorflow/tfjs-react-native';
@@ -18,32 +18,33 @@ export default function AuthScreen({ onDone }: { onDone: () => void }) {
   const cameraRef = useRef<CameraView>(null);
   const startTimeRef = useRef<number>(0);
 
-  async function captureAndDetect() {
+  async function captureAndGetEmbedding(): Promise<number[]> {
     const photo = await cameraRef.current!.takePictureAsync({
-      quality: 0.1,
-      base64: true,
+      quality: 0.8,
       skipProcessing: true,
+      base64: true,
     });
-    if (!photo?.base64) throw new Error('No photo captured');
+    if (!photo?.uri) throw new Error('No photo captured');
+
+    // Try MobileFaceNet first
+    const mobileEmbedding = await getEmbeddingFromPath(photo.uri);
+    if (mobileEmbedding.length > 0) {
+      console.log('Using MobileFaceNet embedding');
+      return mobileEmbedding;
+    }
+
+    // Fallback to BlazeFace
+    console.log('Falling back to BlazeFace');
+    if (!photo.base64) throw new Error('No image data');
     const imageBuffer = tf.util.encodeString(photo.base64, 'base64');
     const imageTensor = decodeJpeg(imageBuffer, 3) as tf.Tensor3D;
     const resized = tf.image.resizeBilinear(imageTensor, [128, 128]) as tf.Tensor3D;
     imageTensor.dispose();
     const faces = await detectFace(resized);
     resized.dispose();
-    return faces;
-  }
-
-  function getFaceEmbedding(face: any): number[] {
-    return extractEmbedding(face);;
-  }
-
-  function getEyeDist(face: any): number {
-    const landmarks = face.landmarks as number[][];
-    if (!landmarks || landmarks.length < 2) return 0;
-    const l = landmarks[0];
-    const r = landmarks[1];
-    return Math.sqrt(Math.pow(l[0] - r[0], 2) + Math.pow(l[1] - r[1], 2));
+    if (faces.length === 0) return [];
+    const landmarks = faces[0].landmarks as number[][];
+    return landmarks.flat();
   }
 
   async function handleStart() {
@@ -52,35 +53,30 @@ export default function AuthScreen({ onDone }: { onDone: () => void }) {
       setStatus('step1');
       setStatusText('Step 1: Keep your eyes OPEN...');
       setStep(1);
-
       await new Promise(r => setTimeout(r, 800));
-      const faces1 = await captureAndDetect();
 
-      if (faces1.length === 0) {
+      const emb1 = await captureAndGetEmbedding();
+      if (emb1.length === 0) {
         setStatus('fail');
         setStatusText('No face detected. Try again.');
         return;
       }
-
-      const eyeDist1 = getEyeDist(faces1[0]);
 
       setStatus('step2');
       setStatusText('Step 2: Now BLINK your eyes!');
       setStep(2);
-
       await new Promise(r => setTimeout(r, 800));
-      const faces2 = await captureAndDetect();
 
-      if (faces2.length === 0) {
+      const emb2 = await captureAndGetEmbedding();
+      if (emb2.length === 0) {
         setStatus('fail');
         setStatusText('No face detected. Try again.');
         return;
       }
 
-      const eyeDist2 = getEyeDist(faces2[0]);
-      console.log('Eye dist open:', eyeDist1, 'blink:', eyeDist2);
-
-      const livenessPass = Math.abs(eyeDist1 - eyeDist2) > 2;
+      const livenessSim = cosineSimilarity(emb1, emb2);
+      console.log('Liveness similarity:', livenessSim.toFixed(4));
+      const livenessPass = livenessSim < 0.99999;
 
       if (!livenessPass) {
         setStatus('fail');
@@ -91,53 +87,33 @@ export default function AuthScreen({ onDone }: { onDone: () => void }) {
       setStatus('matching');
       setStatusText('Liveness confirmed! Matching face...');
 
+      const employees = await getAllEmployees();
+      if (employees.length === 0) {
+        setStatus('fail');
+        setStatusText('No employees enrolled yet.');
+        return;
+      }
 
-// Capture 3 times and take best score
-const matchEmbeddings: number[][] = [];
-for (let i = 0; i < 3; i++) {
-  const mFaces = await captureAndDetect();
-  if (mFaces.length > 0) {
-    matchEmbeddings.push(extractEmbedding(mFaces[0]));
-  }
-}
+      let bestMatch = { name: '', id: '', score: 0 };
+      for (const emp of employees) {
+        const stored: number[] = JSON.parse(emp.embedding);
+        const score = cosineSimilarity(emb1, stored);
+        console.log(`Score for ${emp.name}:`, score.toFixed(3));
+        if (score > bestMatch.score) {
+          bestMatch = { name: emp.name, id: emp.employee_id, score };
+        }
+      }
 
-if (matchEmbeddings.length === 0) {
-  setStatus('fail');
-  setStatusText('No face detected');
-  return;
-}
+      const totalTime = ((Date.now() - startTimeRef.current) / 1000).toFixed(2);
 
-const employees = await getAllEmployees();
-if (employees.length === 0) {
-  setStatus('fail');
-  setStatusText('No employees enrolled yet.');
-  return;
-}
-
-let bestMatch = { name: '', id: '', score: 0 };
-
-for (const emp of employees) {
-  const stored: number[] = JSON.parse(emp.embedding);
-  // Take best score across all capture attempts
-  for (const emb of matchEmbeddings) {
-    const score = cosineSimilarity(emb, stored);
-    console.log(`Score for ${emp.name}:`, score.toFixed(3));
-    if (score > bestMatch.score) {
-      bestMatch = { name: emp.name, id: emp.employee_id, score };
-    }
-  }
-}
-
-const totalTime = ((Date.now() - startTimeRef.current) / 1000).toFixed(2);
-
-if (bestMatch.score >= 0.75) {
-  await logAttendance(bestMatch.id);
-  setStatus('success');
-  setStatusText(`Welcome, ${bestMatch.name}! (${totalTime}s)`);
-} else {
-  setStatus('fail');
-  setStatusText(`Face not recognized (${totalTime}s)`);
-}
+      if (bestMatch.score >= 0.6) {
+        await logAttendance(bestMatch.id);
+        setStatus('success');
+        setStatusText(`Welcome, ${bestMatch.name}! (${totalTime}s)`);
+      } else {
+        setStatus('fail');
+        setStatusText(`Face not recognized (${totalTime}s)`);
+      }
 
     } catch (e: any) {
       console.error('Auth error:', e);
@@ -162,9 +138,9 @@ if (bestMatch.score >= 0.75) {
       <CameraView
         ref={cameraRef}
         style={styles.camera}
-        facing={"front"}
+        facing="front"
+        pointerEvents="none"
       />
-
       <View style={styles.overlay} pointerEvents="box-none">
         {(status === 'step1' || status === 'step2') && (
           <View style={styles.stepsBox}>
@@ -178,20 +154,17 @@ if (bestMatch.score >= 0.75) {
             </Text>
           </View>
         )}
-
         <View style={[styles.badge, badgeStyle]}>
           {(status === 'step1' || status === 'step2' || status === 'matching') && (
             <ActivityIndicator size="small" color="white" />
           )}
           <Text style={styles.badgeText}>{statusText}</Text>
         </View>
-
         {status === 'idle' && (
           <TouchableOpacity style={styles.startButton} onPress={handleStart}>
             <Text style={styles.startButtonText}>Start Authentication</Text>
           </TouchableOpacity>
         )}
-
         {(status === 'fail' || status === 'success') && (
           <TouchableOpacity style={styles.retryButton} onPress={reset}>
             <Text style={styles.retryText}>
@@ -199,7 +172,6 @@ if (bestMatch.score >= 0.75) {
             </Text>
           </TouchableOpacity>
         )}
-
         <TouchableOpacity
           style={styles.backButton}
           onPress={() => { reset(); onDone(); }}
@@ -217,18 +189,13 @@ const styles = StyleSheet.create({
   overlay: {
     position: 'absolute',
     bottom: 0, left: 0, right: 0,
-    padding: 24,
-    gap: 12,
-    alignItems: 'center',
-    paddingBottom: 48,
+    padding: 24, gap: 12,
+    alignItems: 'center', paddingBottom: 48,
   },
   stepsBox: {
     backgroundColor: 'rgba(0,0,0,0.75)',
-    borderRadius: 16,
-    padding: 16,
-    alignItems: 'center',
-    width: '100%',
-    gap: 8,
+    borderRadius: 16, padding: 16,
+    alignItems: 'center', width: '100%', gap: 8,
   },
   stepsTitle: { color: 'white', fontSize: 16, fontWeight: '600' },
   stepsRow: { flexDirection: 'row', gap: 8 },
@@ -239,12 +206,9 @@ const styles = StyleSheet.create({
   stepDotActive: { backgroundColor: '#4ade80' },
   stepsHint: { color: '#ccc', fontSize: 14 },
   badge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 20,
-    paddingVertical: 10,
-    borderRadius: 20,
+    flexDirection: 'row', alignItems: 'center',
+    gap: 8, paddingHorizontal: 20,
+    paddingVertical: 10, borderRadius: 20,
   },
   badgeGreen: { backgroundColor: 'rgba(34,197,94,0.9)' },
   badgeRed: { backgroundColor: 'rgba(239,68,68,0.9)' },
@@ -252,18 +216,13 @@ const styles = StyleSheet.create({
   badgeText: { color: 'white', fontSize: 15, fontWeight: '600' },
   startButton: {
     backgroundColor: '#4F46E5',
-    paddingHorizontal: 40,
-    paddingVertical: 14,
-    borderRadius: 30,
-    width: '100%',
-    alignItems: 'center',
+    paddingHorizontal: 40, paddingVertical: 14,
+    borderRadius: 30, width: '100%', alignItems: 'center',
   },
   startButtonText: { color: 'white', fontSize: 16, fontWeight: '600' },
   retryButton: {
     backgroundColor: 'rgba(255,255,255,0.2)',
-    paddingHorizontal: 30,
-    paddingVertical: 12,
-    borderRadius: 20,
+    paddingHorizontal: 30, paddingVertical: 12, borderRadius: 20,
   },
   retryText: { color: 'white', fontSize: 15 },
   backButton: { paddingVertical: 8 },

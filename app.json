@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "FaceAuth",
+    "name": " Scanly",
     "slug": "faceauth",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -8,7 +8,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow FaceAuth to access your camera for face recognition."
+          "cameraPermission": "Allow Scanly to access your camera for face recognition."
         }
       ]
     ],
